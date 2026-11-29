@@ -332,8 +332,10 @@ Never commit `scripts/.secret`; it is ignored by Git.
 
 The batch adapter sends one complete 16 kHz mono PCM WAV, including its RIFF
 header, as Base64 `audioData.content`. The streaming adapter sends headerless
-little-endian PCM16 in 100 ms chunks, paces chunks in realtime, sends manual
-`endTurn`, waits for a final non-empty transcript, then sends `closeStream`.
+little-endian PCM16 in 100 ms chunks, paces chunks in realtime, sends
+`closeStream`, and keeps reading until the server closes the stream. Inworld
+emits one final transcript per turn, so the adapter joins every final turn in
+order with single spaces rather than keeping only the first one.
 Both modes disable Voice Profile, transcription hints, custom vocabulary, domain
 hints, VAD or automatic turn detection, canonicalization, and post-ASR
 correction. Artifacts store only verbatim final transcripts, plus returned

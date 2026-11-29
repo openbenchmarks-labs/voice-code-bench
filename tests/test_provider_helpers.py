@@ -592,7 +592,7 @@ class ProviderHelperTests(unittest.TestCase):
         self.assertNotIn("inworld-secret", str(raised.exception))
         self.assertIn("REDACTED", str(raised.exception))
 
-    def test_inworld_stream_sends_config_then_realtime_chunks_then_end_turn_then_close(self) -> None:
+    def test_inworld_stream_sends_config_then_realtime_chunks_then_close_stream(self) -> None:
         model = inworld_model("inworld_stt_1_streaming")
         ws = FakeInworldWebSocket(
             [
@@ -600,6 +600,7 @@ class ProviderHelperTests(unittest.TestCase):
                 json.dumps({"result": {"usage": {"modelId": "inworld/inworld-stt-1"}}}),
                 json.dumps({"speechStarted": {}}),
                 json.dumps({"result": {"transcription": {"isFinal": True, "transcript": " final "}}}),
+                json.dumps({"result": {"transcription": {"isFinal": True, "transcript": "second turn"}}}),
             ]
         )
         pcm = b"a" * STREAM_CHUNK_BYTES + b"bc"
@@ -615,7 +616,7 @@ class ProviderHelperTests(unittest.TestCase):
         self.assertEqual(
             result,
             {
-                "transcript": " final ",
+                "transcript": "final second turn",
                 "metadata": {"usage": {"modelId": "inworld/inworld-stt-1"}},
             },
         )
@@ -629,8 +630,8 @@ class ProviderHelperTests(unittest.TestCase):
         self.assertEqual(sent[0], inworld_stream_config_message(model))
         self.assertEqual(base64.b64decode(sent[1]["audioChunk"]["content"]), b"a" * STREAM_CHUNK_BYTES)
         self.assertEqual(base64.b64decode(sent[2]["audioChunk"]["content"]), b"bc")
-        self.assertEqual(sent[3], {"endTurn": {}})
-        self.assertEqual(sent[4], {"closeStream": {}})
+        self.assertEqual(sent[3], {"closeStream": {}})
+        self.assertEqual(len(sent), 4)
         self.assertEqual(sleep.call_count, 2)
         self.assertTrue(ws.closed)
 
@@ -638,7 +639,7 @@ class ProviderHelperTests(unittest.TestCase):
         self.assertEqual(base64.b64decode(inworld_audio_chunk_message(b"raw-pcm")["audioChunk"]["content"]), b"raw-pcm")
         self.assertEqual(STREAM_CHUNK_BYTES, 3200)
 
-    def test_inworld_stream_ignores_interim_and_stores_final_verbatim(self) -> None:
+    def test_inworld_stream_ignores_interim_and_stores_final_text(self) -> None:
         result = inworld_streaming_transcript_from_events(
             [
                 {"result": {"transcription": {"isFinal": False, "transcript": "interim"}}},
@@ -646,7 +647,42 @@ class ProviderHelperTests(unittest.TestCase):
                 {"result": {"transcription": {"isFinal": True, "transcript": " final verbatim\n"}}},
             ]
         )
-        self.assertEqual(result, {"transcript": " final verbatim\n"})
+        self.assertEqual(result, {"transcript": "final verbatim"})
+
+    def test_inworld_stream_joins_every_final_turn_instead_of_stopping_at_first(self) -> None:
+        result = inworld_streaming_transcript_from_events(
+            [
+                {"result": {"transcription": {"isFinal": False, "transcript": "Hi"}}},
+                {"result": {"transcription": {"isFinal": True, "transcript": "Hi, I need"}}},
+                {"result": {"transcription": {"isFinal": False, "transcript": "someone from"}}},
+                {"result": {"transcription": {"isFinal": True, "transcript": "someone from GitHub support"}}},
+                {"result": {"transcription": {"isFinal": True, "transcript": "to call me back."}}},
+            ]
+        )
+        self.assertEqual(result, {"transcript": "Hi, I need someone from GitHub support to call me back."})
+
+    def test_inworld_stream_reads_until_server_closes_after_close_stream(self) -> None:
+        model = inworld_model("inworld_stt_1_streaming")
+        ws = FakeInworldWebSocket(
+            [
+                json.dumps({"result": {"transcription": {"isFinal": True, "transcript": "Hi, I need"}}}),
+                json.dumps({"speechStopped": {}}),
+                json.dumps({"result": {"transcription": {"isFinal": True, "transcript": "someone from GitHub support."}}}),
+                json.dumps({"result": {"usage": {"modelId": "inworld/inworld-stt-1"}}}),
+            ]
+        )
+        with (
+            mock.patch("voice_code_bench.providers.inworld.pcm16_streaming_audio", return_value=(b"pcm", 16000, 1)),
+            mock.patch(
+                "voice_code_bench.providers.inworld.create_websocket",
+                return_value=(ws, FakeInworldWebSocketModule),
+            ),
+            mock.patch("voice_code_bench.providers.inworld.maybe_sleep_between_stream_chunks"),
+        ):
+            result = providers.inworld.transcribe(Path("audio.wav"), model, "inworld-secret")
+        self.assertEqual(result["transcript"], "Hi, I need someone from GitHub support.")
+        self.assertEqual(result["metadata"], {"usage": {"modelId": "inworld/inworld-stt-1"}})
+        self.assertEqual(ws.messages, [])
 
     def test_inworld_stream_records_usage_model_id_when_available(self) -> None:
         result = inworld_streaming_transcript_from_events(

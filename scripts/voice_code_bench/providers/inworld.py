@@ -82,7 +82,13 @@ def inworld_transcript_from_response(response: Any) -> TranscriptionResult:
 
 
 def inworld_streaming_transcript_from_events(events: list[dict[str, Any]]) -> TranscriptionResult:
+    """Join every final turn transcript from an Inworld streaming session.
+
+    Inworld emits one final transcript per turn (turns end on pauses), so a
+    single clip usually produces several finals that must be concatenated.
+    """
     usage: Any = None
+    final_transcripts: list[str] = []
     for event in events:
         if not isinstance(event, dict):
             raise ValueError("Inworld streaming event must be an object.")
@@ -97,9 +103,15 @@ def inworld_streaming_transcript_from_events(events: list[dict[str, Any]]) -> Tr
         if not isinstance(transcription, dict) or transcription.get("isFinal") is not True:
             continue
         transcript = transcription.get("transcript")
-        if isinstance(transcript, str) and transcript:
-            return _result_from_transcription(transcription, usage)
-    raise RuntimeError("Inworld STT streaming closed before a final non-empty transcript.")
+        if isinstance(transcript, str) and transcript.strip():
+            final_transcripts.append(transcript.strip())
+    if not final_transcripts:
+        raise RuntimeError("Inworld STT streaming closed before a final non-empty transcript.")
+    joined: TranscriptionResult = {"transcript": " ".join(final_transcripts)}
+    metadata = _metadata_from_usage(usage)
+    if metadata:
+        joined["metadata"] = metadata
+    return joined
 
 
 def _result_from_transcription(transcription: dict[str, Any], usage: Any) -> TranscriptionResult:
@@ -138,11 +150,9 @@ def _transcribe_streaming(audio_path: Path, stt_model: SttModelConfig, api_key: 
         for chunk in iter_audio_chunks(pcm_audio, STREAM_CHUNK_BYTES):
             ws.send(json.dumps(inworld_audio_chunk_message(chunk)))
             maybe_sleep_between_stream_chunks(stt_model)
-        ws.send(json.dumps({"endTurn": {}}))
-        result = _recv_until_final_transcript(ws, websocket)
         ws.send(json.dumps({"closeStream": {}}))
         close_stream_sent = True
-        return result
+        return inworld_streaming_transcript_from_events(_recv_events_until_closed(ws, websocket))
     except Exception as exc:
         if _is_websocket_closed_error(exc):
             raise RuntimeError("Inworld STT streaming closed before a final non-empty transcript.") from exc
@@ -159,33 +169,25 @@ def _transcribe_streaming(audio_path: Path, stt_model: SttModelConfig, api_key: 
         close_websocket_quietly(ws)
 
 
-def _recv_until_final_transcript(ws: Any, websocket: Any) -> TranscriptionResult:
-    usage: Any = None
+def _recv_events_until_closed(ws: Any, websocket: Any) -> list[dict[str, Any]]:
+    """Read every server event until Inworld closes the stream after closeStream."""
+    events: list[dict[str, Any]] = []
     while True:
         try:
             message = ws.recv()
         except websocket.WebSocketTimeoutException as exc:
-            raise RuntimeError("Inworld STT streaming timed out before a final transcript.") from exc
-        except websocket.WebSocketConnectionClosedException as exc:
-            raise RuntimeError("Inworld STT streaming closed before a final non-empty transcript.") from exc
+            raise RuntimeError("Inworld STT streaming timed out before the server closed the stream.") from exc
+        except websocket.WebSocketConnectionClosedException:
+            break
         if not message:
-            raise RuntimeError("Inworld STT streaming closed before a final non-empty transcript.")
+            break
         payload = json.loads(message)
         if not isinstance(payload, dict):
             raise ValueError("Inworld streaming event must be an object.")
         if "error" in payload:
             raise RuntimeError(f"Inworld STT streaming failed: {payload['error']}")
-        result = payload.get("result")
-        if not isinstance(result, dict):
-            continue
-        if usage is None and isinstance(result.get("usage"), dict):
-            usage = result["usage"]
-        transcription = result.get("transcription")
-        if not isinstance(transcription, dict) or transcription.get("isFinal") is not True:
-            continue
-        transcript = transcription.get("transcript")
-        if isinstance(transcript, str) and transcript:
-            return _result_from_transcription(transcription, usage)
+        events.append(payload)
+    return events
 
 
 def _is_websocket_closed_error(exc: Exception) -> bool:
