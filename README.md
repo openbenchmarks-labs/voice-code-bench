@@ -575,3 +575,15 @@ See `DATASET_CARD.md` for the full dataset statement.
 ## License
 
 VoiceCodeBench is released under the MIT License. See `LICENSE`.
+
+## Quick Start
+
+```bash
+# Install the benchmark as an editable package
+pip install -e .
+
+# Run scoring on baseline predictions
+python -m voice_code_bench.score baselines/predictions/*.json
+```
+
+For more detailed usage, see the `scripts/` directory and the documentation in `paper/voice-code-bench.pdf`.
