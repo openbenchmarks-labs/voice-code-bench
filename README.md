@@ -229,9 +229,11 @@ python -m pytest
 
 This creates `.venv` if needed, installs the package in editable mode with the
 `figures` extra, validates metadata, scores the released baseline
-transcripts/entity matches, rewrites `baselines/results.csv`, and regenerates
-`paper/figures/wer_entity_scatter.pdf` from the frozen 12-model paper baseline
-set. Post-publication baselines such as Inkling and Parakeet are excluded from that figure.
+transcripts/entity matches into `baselines/scores/results.csv` without changing
+the current leaderboard, and regenerates `paper/figures/wer_entity_scatter.pdf`.
+The paper figure uses the frozen 12-model scores in `paper/figure_results.csv`,
+reproduced from the predictions and scorer at `76ad14f`. Post-publication
+baselines such as Inkling and Parakeet are excluded from that figure.
 
 To generate the current benchmark figure with every row in
 `baselines/results.csv`, run:
